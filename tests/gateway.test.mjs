@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { createServer } from 'node:http'
+import { createServer, get } from 'node:http'
 import { connect } from 'node:net'
 import test from 'node:test'
 
@@ -103,4 +103,67 @@ test('gateway forwards only the DSH WebSocket upgrade path', async (t) => {
   await once(socket, 'end')
   socket.destroy()
   assert.match(Buffer.concat(chunks).toString('utf8'), /^HTTP\/1\.1 101 /)
+})
+
+async function waitUntil(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return true
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  return predicate()
+}
+
+test('gateway closes the upstream SSE request when its client disconnects', async (t) => {
+  const addresses = lanIPv4Addresses()
+  if (addresses.length === 0) {
+    t.skip('no non-loopback IPv4 address on this host')
+    return
+  }
+  let active = 0
+  let opened = 0
+  const server = createServer((request, response) => {
+    opened += 1
+    active += 1
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+    response.write(': open\n\n')
+    response.on('close', () => {
+      active -= 1
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const gateway = new LanGateway({
+    targetOrigin: `http://127.0.0.1:${server.address().port}`,
+    preferredPort: 3201,
+    addresses: [addresses[0]],
+  })
+  t.after(async () => {
+    await gateway.stop()
+    server.closeAllConnections()
+    server.close()
+  })
+  await gateway.start()
+  const publicOrigin = gateway.status().publicOrigin
+  assert.ok(publicOrigin)
+
+  for (let index = 0; index < 3; index += 1) {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for SSE data')), 2000)
+      const request = get(`${publicOrigin}/sse`, (response) => {
+        response.once('data', () => {
+          clearTimeout(timer)
+          request.destroy()
+          resolve()
+        })
+      })
+      request.on('error', () => {})
+    })
+    assert.equal(
+      await waitUntil(() => active === 0),
+      true,
+      `upstream SSE #${index + 1} survived its client disconnect`,
+    )
+  }
+  assert.equal(opened, 3)
 })

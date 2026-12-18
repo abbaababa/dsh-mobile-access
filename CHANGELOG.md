@@ -1,3 +1,19 @@
+## 1.1.11 — 2026-12-18
+
+- Fix the LAN gateway leaking an upstream HTTP request whenever an iPhone/iPad
+  disconnects from a long-lived response such as the workplan status
+  `EventSource`. The gateway closed the phone-facing response but kept piping
+  from the local DSH backend, so every reconnect left the old SSE stream and its
+  timers running forever. With DSH's workplan heartbeat rescanning every plan
+  file for each leftover stream, the main thread eventually blocked in
+  `JSON.parse` and the page froze or could no longer connect.
+- Destroy the upstream request when the incoming request is aborted or emits
+  an error, and when the response emits an error or closes. This matches the
+  WebSocket branch, which already closed upstream on socket close.
+- Add a regression test that opens an SSE stream through the gateway, aborts
+  the client after the first chunk, and asserts the target sees the upstream
+  request close (three consecutive reconnects).
+
 ## 1.1.10 — 2026-10-29
 
 - Fix the iPhone right-swipe to open the sidebar dying on most of the content.

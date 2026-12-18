@@ -297,6 +297,9 @@ export class LanGateway {
       response.writeHead(incoming.statusCode ?? 502, this.responseHeaders(incoming.headers))
       incoming.pipe(response)
     })
+    const abortUpstream = (): void => {
+      if (!upstream.destroyed) upstream.destroy()
+    }
     upstream.on('error', () => {
       if (!response.headersSent) {
         response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
@@ -305,7 +308,14 @@ export class LanGateway {
         response.destroy()
       }
     })
-    request.on('error', () => upstream.destroy())
+    request.on('error', abortUpstream)
+    // When an iPhone sleeps, reloads, or changes Wi-Fi, its HTTP client goes
+    // away without reading the (possibly endless) SSE response. Destroy the
+    // upstream request too; otherwise the local DSH backend keeps that SSE
+    // stream and its timers alive forever after every reconnect.
+    request.on('aborted', abortUpstream)
+    response.on('error', abortUpstream)
+    response.on('close', abortUpstream)
     request.pipe(upstream)
   }
 
